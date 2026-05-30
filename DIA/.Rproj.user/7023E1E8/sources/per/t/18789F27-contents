@@ -1,0 +1,148 @@
+# ==========================================================
+# BIBLIOTECAS
+# ==========================================================
+library(readr)
+library(dplyr)
+library(caret)
+library(ggplot2)
+library(factoextra)
+library(FSelector)
+library(smotefamily)
+
+# ==========================================================
+# CARREGAR DADOS
+# ==========================================================
+test  <- read_csv("DIA_testset_RDKit_descriptors.csv")
+train <- read_csv("DIA_trainingset_RDKit_descriptors.csv")
+
+# ==========================================================
+# PRÉ-PROCESSAMENTO
+# ==========================================================
+
+train$Label <- as.factor(train$Label)
+test$Label  <- as.factor(test$Label)
+
+# remover SMILES
+train <- train %>% select(-any_of(c("SMILES","smiles","Smile","smile")))
+test  <- test  %>% select(-any_of(c("SMILES","smiles","Smile","smile")))
+
+# remover baixa variância
+nzv <- nearZeroVar(train)
+if(length(nzv) > 0){
+  train <- train[, -nzv]
+  test  <- test[, -nzv]
+}
+
+# ==========================================================
+# SMOTE
+# ==========================================================
+X <- train %>%
+  select(-Label) %>%
+  mutate(across(everything(), as.numeric))
+
+y <- as.numeric(train$Label)
+
+smote_result <- SMOTE(X, y, K = 5, dup_size = 2)
+
+train_bal <- smote_result$data
+colnames(train_bal)[ncol(train_bal)] <- "Label"
+train_bal$Label <- as.factor(train_bal$Label)
+
+# ==========================================================
+# FILTRO BASE 
+# ==========================================================
+cor_matrix <- cor(select(train_bal, where(is.numeric)))
+high_corr <- findCorrelation(cor_matrix, cutoff = 0.9)
+
+dados <- train_bal[, -high_corr]
+
+# ==========================================================
+# CHI-SQUARED (TOP 5 / 10 / 15 / 30)
+# ==========================================================
+chi <- chi.squared(Label ~ ., dados)
+chi <- as.data.frame(chi)
+chi_sorted <- chi[order(-chi$attr_importance), , drop = FALSE]
+
+top5  <- rownames(head(chi_sorted, 5))
+top10 <- rownames(head(chi_sorted, 10))
+top15 <- rownames(head(chi_sorted, 15))
+top30 <- rownames(head(chi_sorted, 30))
+
+dataset_chi_5  <- dados[, c(top5, "Label")]
+dataset_chi_10 <- dados[, c(top10, "Label")]
+dataset_chi_15 <- dados[, c(top15, "Label")]
+dataset_chi_30 <- dados[, c(top30, "Label")]
+
+# ==========================================================
+# CFS
+# ==========================================================
+set.seed(123)
+
+cfs_features <- cfs(Label ~ ., dados)
+
+dataset_cfs <- dados[, c(cfs_features, "Label")]
+
+# ==========================================================
+# RANDOM FOREST IMPORTANCE
+# ==========================================================
+set.seed(123)
+
+rf_imp <- random.forest.importance(Label ~ ., data = dados)
+rf_sorted <- rf_imp[order(-rf_imp$attr_importance), , drop = FALSE]
+
+rf_top10 <- rownames(rf_sorted)[1:10]
+rf_top20 <- rownames(rf_sorted)[1:20]
+rf_top30 <- rownames(rf_sorted)[1:30]
+
+dataset_rf_10 <- dados[, c(rf_top10, "Label")]
+dataset_rf_20 <- dados[, c(rf_top20, "Label")]
+dataset_rf_30 <- dados[, c(rf_top30, "Label")]
+
+# ==========================================================
+# PCA 
+# ==========================================================
+
+preproc <- preProcess(dados, method = c("center", "scale"))
+dados_norm <- predict(preproc, dados)
+
+pca <- prcomp(select(dados_norm, -Label), scale. = TRUE)
+
+var_exp <- pca$sdev^2 / sum(pca$sdev^2)
+
+plot(cumsum(var_exp), type="b", main="Variância acumulada")
+abline(h=0.9, col="red")
+
+dados_pca <- as.data.frame(pca$x)
+
+# múltiplos datasets PCA
+dataset_pca_10 <- dados_pca[,1:10]
+dataset_pca_10$Label <- dados_norm$Label
+
+dataset_pca_20 <- dados_pca[,1:20]
+dataset_pca_20$Label <- dados_norm$Label
+
+dataset_pca_30 <- dados_pca[,1:30]
+dataset_pca_30$Label <- dados_norm$Label
+
+# ==========================================================
+# 📊 VISUAL PCA
+# ==========================================================
+fviz_pca_ind(
+  pca,
+  geom.ind = "point",
+  col.ind = dados_norm$Label,
+  palette = "jco",
+  addEllipses = TRUE
+)
+
+summary(dataset_cfs)
+summary(dataset_chi_5)
+summary(dataset_chi_10)
+summary(dataset_chi_15)
+summary(dataset_chi_30)
+summary(dataset_rf_10)
+summary(dataset_rf_20)
+summary(dataset_rf_30)
+summary(dataset_pca_10)
+summary(dataset_pca_20)
+summary(dataset_pca_30)

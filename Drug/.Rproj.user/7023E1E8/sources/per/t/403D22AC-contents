@@ -1,0 +1,311 @@
+# ==========================================================
+# INSTALAR PACOTES (APENAS SE NÃO ESTIVEREM INSTALADOS)
+# ==========================================================
+
+if (!require(readr)) install.packages("readr")
+if (!require(smotefamily)) install.packages("smotefamily")
+if (!require(FSelector)) install.packages("FSelector")
+
+
+# ==========================================================
+# LEITURA DOS DADOS
+# ==========================================================
+
+drug_consumption <- read_csv("drug_consumption.data", 
+                             col_names = FALSE)
+
+colnames(drug_consumption) <- c(
+  "ID",
+  "Age",
+  "Gender",
+  "Education",
+  "Country",
+  "Ethnicity",
+  "Nscore",
+  "Escore",
+  "Oscore",
+  "Ascore",
+  "Cscore",
+  "Impulsive",
+  "SS",
+  "Alcohol",
+  "Amphet",
+  "Amyl",
+  "Benzos",
+  "Caff",
+  "Cannabis",
+  "Choc",
+  "Coke",
+  "Crack",
+  "Ecstasy",
+  "Heroin",
+  "Ketamine",
+  "Legalh",
+  "LSD",
+  "Meth",
+  "Mushrooms",
+  "Nicotine",
+  "Semer",
+  "VSA"
+)
+
+View(drug_consumption)
+summary(drug_consumption)
+
+
+# ==========================================================
+# PREPROCESSAMENTO
+# ==========================================================
+
+# Lista de drogas
+drogas <- c(
+  "Alcohol","Amphet","Amyl","Benzos","Caff","Cannabis",
+  "Choc","Coke","Crack","Ecstasy","Heroin","Ketamine",
+  "Legalh","LSD","Meth","Mushrooms","Nicotine","Semer","VSA"
+)
+
+# Transformar classes em binário (0 = não uso, 1 = uso)
+drug_consumption[drogas] <- lapply(drug_consumption[drogas], function(x) {
+  ifelse(x %in% c("CL0","CL1"), 0, 1)
+})
+
+# Remover ID
+drug_consumption$ID <- NULL
+
+summary(drug_consumption)
+
+
+# ==========================================================
+# CRIAÇÃO DOS DATASETS (COM e SEM outras drogas)
+# ==========================================================
+
+datasets_target_com_drogas <- list()
+datasets_target_sem_drogas <- list()
+
+for (droga in drogas) {
+  
+  cat("Processando:", droga, "\n")
+  
+  target <- drug_consumption[[droga]]
+  
+  # COM outras drogas (remove só a própria)
+  dados_full <- drug_consumption[, !(names(drug_consumption) %in% droga)]
+  dados_full$target <- target
+  datasets_target_com_drogas[[droga]] <- dados_full
+  
+  # SEM outras drogas (remove todas)
+  dados_clean <- drug_consumption[, !(names(drug_consumption) %in% drogas)]
+  dados_clean$target <- target
+  datasets_target_sem_drogas[[droga]] <- dados_clean
+}
+
+summary(datasets_target_com_drogas$Alcohol)
+summary(datasets_target_sem_drogas$Alcohol)
+
+
+# ==========================================================
+# BALANCEAMENTO COM SMOTE
+# ==========================================================
+
+balancear_smote_family <- function(df) {
+  
+  X <- df[, !(names(df) %in% "target")]
+  y <- df$target
+  
+  y <- as.numeric(y)
+  
+  # Contar classes
+  table_y <- table(y)
+  
+  maior <- max(table_y)
+  menor <- min(table_y)
+  
+  # Calcular dup_size
+  dup_size <- round(maior / menor) - 1
+  
+  if (dup_size < 1) dup_size <- 1
+  
+  # Aplicar SMOTE
+  smote <- SMOTE(X, y, K = 5, dup_size = dup_size)
+  
+  df_bal <- smote$data
+  colnames(df_bal)[ncol(df_bal)] <- "target"
+  
+  return(df_bal)
+}
+
+datasets_target_com_drogas_bal <- lapply(datasets_target_com_drogas, balancear_smote_family)
+datasets_target_sem_drogas_bal <- lapply(datasets_target_sem_drogas, balancear_smote_family)
+
+
+# ==========================================================
+# CONVERSÃO PARA FATOR
+# ==========================================================
+
+converter_lista_para_fator <- function(lista_datasets, cols_factor) {
+  
+  lista_convertida <- lapply(lista_datasets, function(df) {
+    
+    for (col in cols_factor) {
+      if (col %in% names(df)) {
+        df[[col]] <- as.factor(df[[col]])
+      }
+    }
+    
+    # target como fator
+    df$target <- as.factor(df$target)
+    
+    return(df)
+  })
+  
+  return(lista_convertida)
+}
+
+cols_factor <- c(
+  "Age",
+  "Gender",
+  "Education",
+  "Country",
+  "Ethnicity"
+)
+
+# Para datasets COM drogas
+cols_factor_com_drogas <- c(cols_factor, drogas)
+
+datasets_target_com_drogas_bal <- 
+  converter_lista_para_fator(datasets_target_com_drogas_bal, cols_factor_com_drogas)
+
+datasets_target_com_drogas <- 
+  converter_lista_para_fator(datasets_target_com_drogas, cols_factor_com_drogas)
+
+# Para datasets SEM drogas
+datasets_target_sem_drogas_bal <- 
+  converter_lista_para_fator(datasets_target_sem_drogas_bal, cols_factor)
+
+datasets_target_sem_drogas <- 
+  converter_lista_para_fator(datasets_target_sem_drogas, cols_factor)
+
+summary(datasets_target_com_drogas_bal$Semer)
+
+
+# ==========================================================
+# CHI-SQUARED (IMPORTANCE - FSelector)
+# ==========================================================
+
+aplicar_chi_squared_importance <- function(lista_datasets) {
+  
+  resultados <- lapply(names(lista_datasets), function(nome) {
+    
+    df <- lista_datasets[[nome]]
+    
+    # Garantir target como fator
+    df$target <- as.factor(df$target)
+    
+    # Aplicar chi-squared
+    chi <- chi.squared(target ~ ., df)
+    
+    chi <- as.data.frame(chi)
+    chi$Variavel <- rownames(chi)
+    chi$Dataset <- nome
+    
+    # Renomear coluna
+    colnames(chi)[1] <- "Importance"
+    
+    # Ordenar (MAIOR = melhor)
+    chi <- chi[order(-chi$Importance), ]
+    
+    rownames(chi) <- NULL
+    
+    return(chi[, c("Dataset", "Variavel", "Importance")])
+  })
+  
+  names(resultados) <- names(lista_datasets)
+  
+  return(resultados)
+}
+
+
+# ==========================================================
+# EXECUÇÃO DO CHI-SQUARED
+# ==========================================================
+
+resultado_chi_com <- aplicar_chi_squared_importance(datasets_target_com_drogas_bal)
+resultado_chi_sem <- aplicar_chi_squared_importance(datasets_target_sem_drogas_bal)
+
+
+# ==========================================================
+# EXIBIÇÃO DOS RESULTADOS (TOP 3)
+# ==========================================================
+
+cat("\n====================\n","Com Drogas","\n","\n====================\n")
+
+for (nome in names(resultado_chi_com)) {
+  cat("Dataset:", nome, "\n")
+  print(head(resultado_chi_com[[nome]], 3))
+}
+
+cat("\n====================\n","Sem Drogas","\n","\n====================\n")
+
+for (nome in names(resultado_chi_sem)) {
+  cat("Dataset:", nome, "\n")
+  print(head(resultado_chi_sem[[nome]], 3))
+}
+
+# ==========================================================
+# TREINAMENTO DOS MODELOS (INSTRUÇÕES)
+# ==========================================================
+# Temos 4 listas, e cada lista contém vários dataframes.
+# Cada dataframe representa uma droga alvo (ex: Alcohol, Cannabis, etc),
+# e a coluna da droga alvo é chamada de "target" (classe).
+#
+# Para cada dataframe dentro de cada lista, devem ser treinados modelos
+# utilizando os algoritmos:
+#    - Random Forest
+#    - Regressão Logística
+#
+# Ou seja:
+# Para cada droga alvo → treinar 1 modelo para cada tipo de dataset.
+#
+# ----------------------------------------------------------
+# COMO ACESSAR OS DADOS
+# ----------------------------------------------------------
+# Exemplo: acessar o dataframe da droga Alcohol balanceado com outras drogas:
+#
+# df <- datasets_target_com_drogas_bal$Alcohol
+#
+# A coluna alvo (classe) sempre será:
+# df$target
+#
+# ----------------------------------------------------------
+# TIPOS DE DATASETS
+# ----------------------------------------------------------
+#
+# 1) datasets_target_com_drogas
+#    -> Contém a variável target (classe)
+#    -> Contém outras drogas (permite analisar relação entre drogas)
+#
+# 2) datasets_target_com_drogas_bal
+#    -> Contém a variável target (classe)
+#    -> Contém outras drogas
+#    -> Dados balanceados com SMOTE
+#
+# 3) datasets_target_sem_drogas
+#    -> Contém a variável target (classe)
+#    -> NÃO contém outras drogas (sem relação entre drogas)
+#
+# 4) datasets_target_sem_drogas_bal
+#    -> Contém a variável target (classe)
+#    -> NÃO contém outras drogas
+#    -> Dados balanceados com SMOTE
+#
+# ----------------------------------------------------------
+# OBJETIVO
+# ----------------------------------------------------------
+# Comparar o desempenho dos modelos considerando:
+#    - Presença ou ausência de outras drogas
+#    - Dados balanceados vs não balanceados
+#
+# Isso permite analisar:
+#    ✔ Se drogas influenciam outras drogas
+#    ✔ Se o balanceamento melhora o modelo
+# ==========================================================
